@@ -15,18 +15,10 @@ fail() {
   exit 1
 }
 
-assert_contains() {
-  local value="$1"
-  local expected="$2"
-
-  [[ "$value" == *"$expected"* ]] || fail "expected [$expected] in [$value]"
-}
-
 mkdir -p "$TEST_ROOT/bin" "$TEST_ROOT/source" "$TEST_ROOT/fixture" "$TEST_ROOT/source with space"
 ln -s "$TEST_ROOT/source" "$TEST_ROOT/source-link"
 printf 'source\n' > "$TEST_ROOT/source-file"
 mkdir -p "$TEST_ROOT/dir,comma" "$TEST_ROOT/dir"$'\n'"newline" "$TEST_ROOT/dir"$'\r'"carriage"
-mkdir -p "$TEST_ROOT/source/sub"
 
 cat > "$TEST_ROOT/bin/docker" <<'EOF'
 #!/usr/bin/env bash
@@ -35,32 +27,52 @@ set -u
 : "${FAKE_DOCKER_PID:?}"
 : "${FAKE_DOCKER_PPID:?}"
 printf '%s\0' "$@" > "$FAKE_DOCKER_ARGS"
-printf '%s\n' "$$" > "$FAKE_DOCKER_PID"
 printf '%s\n' "$PPID" > "$FAKE_DOCKER_PPID"
 if [[ -n "${FAKE_DOCKER_SIGNAL_LOG:-}" ]]; then
+  child_pid=''
+  cleanup_child() {
+    if [[ -n "$child_pid" ]]; then
+      kill -TERM "$child_pid" 2>/dev/null || true
+      wait "$child_pid" 2>/dev/null || true
+    fi
+  }
+  trap cleanup_child EXIT
   trap 'printf "term\n" > "$FAKE_DOCKER_SIGNAL_LOG"; exit 143' TERM
   trap 'printf "int\n" > "$FAKE_DOCKER_SIGNAL_LOG"; exit 130' INT
   sleep "${FAKE_DOCKER_SLEEP:-30}" &
-  wait $!
+  child_pid=$!
+  printf '%s\n' "$child_pid" > "$FAKE_DOCKER_CHILD_PID"
+  # Publish readiness only after signal handling and owned-child cleanup exist.
+  printf '%s\n' "$$" > "$FAKE_DOCKER_PID"
+  wait "$child_pid"
+else
+  printf '%s\n' "$$" > "$FAKE_DOCKER_PID"
 fi
 exit "${FAKE_DOCKER_EXIT:-0}"
 EOF
 chmod +x "$TEST_ROOT/bin/docker"
 
-# Loading the command must not execute Docker or overwrite a consumer variable.
+# Loading the command must not execute tools or overwrite a consumer variable.
 SOURCE_TOOL_LOG="$TEST_ROOT/source-tools.log"
-FAKE_DOCKER_ARGS="$TEST_ROOT/source.args"
-FAKE_DOCKER_PID="$TEST_ROOT/source.pid"
-FAKE_DOCKER_PPID="$TEST_ROOT/source.ppid"
-export FAKE_DOCKER_ARGS FAKE_DOCKER_PID FAKE_DOCKER_PPID
-# shellcheck disable=SC1090 # The tested command is selected from this repository.
-if PATH="$TEST_ROOT/bin:$PATH" source "$RUNNER"; then
-  :
-else
+export SOURCE_TOOL_LOG
+mkdir "$TEST_ROOT/source-bin"
+for tool in git docker dotnet; do
+  cat > "$TEST_ROOT/source-bin/$tool" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "${0##*/}" >> "$SOURCE_TOOL_LOG"
+exit 97
+EOF
+  chmod +x "$TEST_ROOT/source-bin/$tool"
+done
+if ! (
+  SCRIPT_DIR='consumer-owned-script-dir'
+  # shellcheck disable=SC1090 # The tested command is selected from this repository.
+  PATH="$TEST_ROOT/source-bin:$PATH" source "$RUNNER"
+  [[ "$SCRIPT_DIR" == consumer-owned-script-dir ]] || fail 'sourcing the runner overwrote caller SCRIPT_DIR'
+); then
   fail 'sourcing run-tool-container.sh failed'
 fi
-[[ ! -e "$SOURCE_TOOL_LOG" ]] || fail 'sourcing the runner invoked a tool'
-[[ ! -e "$TEST_ROOT/source.args" ]] || fail 'sourcing the runner invoked Docker'
+[[ ! -s "$SOURCE_TOOL_LOG" ]] || fail 'sourcing the runner invoked a tool'
 
 last_status=0
 last_args="$TEST_ROOT/last.args"
@@ -257,6 +269,7 @@ run_runner \
   --network none \
   --read-only-bind "$TEST_ROOT/source-link" /workspace \
   --read-only-bind "$TEST_ROOT/source-file" /input/file \
+  --read-only-bind "$TEST_ROOT/source with space" "/space input" \
   --read-write-bind "$TEST_ROOT/fixture" /fixture-output \
   --env HOME /tmp \
   --env 'VALUE' 'spaces --flag value=with=equals' \
@@ -286,6 +299,7 @@ assert_contains_pair '--workdir' '/workspace'
 assert_contains_pair '--entrypoint' '/usr/local/bin/node'
 assert_contains_pair '--mount' "type=bind,src=$TEST_ROOT/source,dst=/workspace,readonly"
 assert_contains_pair '--mount' "type=bind,src=$TEST_ROOT/source-file,dst=/input/file,readonly"
+assert_contains_pair '--mount' "type=bind,src=$TEST_ROOT/source with space,dst=/space input,readonly"
 assert_contains_pair '--mount' "type=bind,src=$TEST_ROOT/fixture,dst=/fixture-output"
 assert_contains_pair '--env' 'HOME=/tmp'
 assert_contains_pair '--env' 'VALUE=spaces --flag value=with=equals'
@@ -325,6 +339,7 @@ FAKE_DOCKER_ARGS="$last_args" \
   FAKE_DOCKER_PID="$last_pid" \
   FAKE_DOCKER_PPID="$last_ppid" \
   FAKE_DOCKER_SIGNAL_LOG="$TEST_ROOT/signal.log" \
+  FAKE_DOCKER_CHILD_PID="$TEST_ROOT/signal-child.pid" \
   FAKE_DOCKER_SLEEP=10 \
   PATH="$TEST_ROOT/bin:$PATH" \
   "$RUNNER" --image "$IMAGE" --workdir /workspace --network none -- sleep 10 &
@@ -343,6 +358,9 @@ signal_status=$?
 set -e
 [[ "$signal_status" == 143 ]] || fail "runner did not propagate the termination status: $signal_status"
 [[ "$(<"$TEST_ROOT/signal.log")" == term ]] || fail 'runner did not deliver the termination signal to Docker'
+if kill -0 "$(<"$TEST_ROOT/signal-child.pid")" 2>/dev/null; then
+  fail 'the signal fixture left its owned child running'
+fi
 
 mkdir -p "$TEST_ROOT/no-docker" "$TEST_ROOT/root-bin"
 ln -s "$(command -v id)" "$TEST_ROOT/no-docker/id"
