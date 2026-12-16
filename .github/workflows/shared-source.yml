@@ -1,0 +1,13 @@
+name: Shared source
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tooling/bash/tests/run-tool-container-tests.sh
+      - run: bash tooling/bash/tests/check-shared-source-tests.sh
+      - run: bash tooling/bash/tests/pack-nuget-package-tests.sh

@@ -115,6 +115,21 @@ object is already available locally. Publishing the shared revision and
 installing or updating the recorded pin remain consumer/coordinator release
 decisions; this repository does not infer or mutate them.
 
+## Verify an approved source snapshot
+
+From a clean consumer root, run the following with each path and its reviewed
+full commit ID, including nested dependencies. Verify the tooling checkout
+against the consumer's recorded pin before invoking it.
+
+```bash
+bash common/tooling/bash/check-shared-source.sh common "$COMMON_COMMIT"
+```
+
+The check reads each configured origin's published main. It requires clean
+detached checkouts and fails when history is missing or cannot establish
+ancestry. A newer descendant reports drift without moving the approved pin.
+Use complete history and read-only remote access.
+
 ## Tests
 
 Run the focused shell checks from the repository root:
@@ -122,6 +137,7 @@ Run the focused shell checks from the repository root:
 ```bash
 bash tooling/bash/tests/pack-nuget-package-tests.sh
 bash tooling/bash/tests/run-tool-container-tests.sh
+bash tooling/bash/tests/check-shared-source-tests.sh
 ```
 
 The runner tests use a fake Docker executable. They assert the complete Docker
