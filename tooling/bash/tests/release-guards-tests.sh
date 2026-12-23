@@ -17,6 +17,8 @@ docker() {
         absent) printf 'manifest unknown\n' >&2 ;;
         auth) printf 'unauthorized\n' >&2 ;;
         ambiguous) printf 'unauthorized: manifest not found\n' >&2 ;;
+        permission) printf 'permission denied; manifest not found\n' >&2 ;;
+        http) printf 'HTTP 401: manifest not found\n' >&2 ;;
         offline) printf 'connection refused\n' >&2 ;;
       esac
       return 1 ;;
@@ -67,7 +69,7 @@ printf '## not a release\n' > "$history"
 reject require_new_release_version "$history" "$version" --first-release
 ln -s "$history" "$fixture/link"
 reject require_new_release_version "$fixture/link" "$version" --first-release
-for manifest_mode in present auth ambiguous offline; do
+for manifest_mode in present auth ambiguous permission http offline; do
   : > "$log"
   reject publish_existing_release_image "$identity" "$destination" "$version" "$revision" "$created" "$source"
   no_push

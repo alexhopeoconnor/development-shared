@@ -100,7 +100,7 @@ require_unused_docker_image_tag() {
     printf 'Refusing to overwrite existing release image: %s\n' "$image" >&2
     return 1
   fi
-  if LC_ALL=C grep -Eiq 'unauthori[sz]ed|authentication|access denied|denied:|forbidden|status[^0-9]*(401|403)' "$manifest_error" ||
+  if LC_ALL=C grep -Eiq 'unauthori[sz]ed|authentication|denied|forbidden|(^|[^0-9])(401|403)([^0-9]|$)' "$manifest_error" ||
       ! LC_ALL=C grep -Eiq 'manifest unknown|no such manifest|manifest.*not found' "$manifest_error"; then
     rm -f "$manifest_error"
     printf 'Registry availability/authentication could not be verified for %s; refusing to assume an unused tag.\n' "$image" >&2
