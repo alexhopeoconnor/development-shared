@@ -16,6 +16,10 @@ verify_docker_image_labels() {
   for name in version revision created source; do
     expected="${1-}"
     shift || return 1
+    if [[ -z "$expected" || "$expected" == *$'\n'* || "$expected" == *$'\r'* ]]; then
+      printf 'Expected OCI label must be nonempty and on one line: %s\n' "$name" >&2
+      return 1
+    fi
     actual="$(docker image inspect --format "{{ index .Config.Labels \"org.opencontainers.image.$name\" }}" "$image")" || return 1
     if [[ "$actual" != "$expected" ]]; then
       printf 'Built image label is missing or incorrect: org.opencontainers.image.%s. Nothing was pushed.\n' "$name" >&2
@@ -82,4 +86,43 @@ push_existing_docker_image() {
     printf 'Push failed for %s; inspect the destination before retrying because remote completion is uncertain.\n' "$destination" >&2
     return 1
   }
+}
+
+# Fail closed on authentication, connectivity, or ambiguous errors. A registry
+# reporting an explicit missing manifest is the only accepted absence signal.
+# Callers must independently establish their destination namespace/permissions.
+require_unused_docker_image_tag() {
+  local image="${1-}" manifest_error
+  [[ -n "$image" && "$image" != -* ]] || return 1
+  manifest_error="$(mktemp)" || return 1
+  if docker manifest inspect "$image" >/dev/null 2>"$manifest_error"; then
+    rm -f "$manifest_error"
+    printf 'Refusing to overwrite existing release image: %s\n' "$image" >&2
+    return 1
+  fi
+  if LC_ALL=C grep -Eiq 'unauthori[sz]ed|authentication|access denied|denied:|forbidden|status[^0-9]*(401|403)' "$manifest_error" ||
+      ! LC_ALL=C grep -Eiq 'manifest unknown|no such manifest|manifest.*not found' "$manifest_error"; then
+    rm -f "$manifest_error"
+    printf 'Registry availability/authentication could not be verified for %s; refusing to assume an unused tag.\n' "$image" >&2
+    return 1
+  fi
+  rm -f "$manifest_error"
+}
+
+# The release path publishes the already tested object, never a rebuilt tag.
+# Retain push_existing_docker_image for callers explicitly managing mutable tags.
+# Registry-side immutability is needed to exclude concurrent external writers.
+publish_existing_release_image() {
+  local identity="${1-}" destination="${2-}"
+  [[ "$identity" =~ ^sha256:[[:xdigit:]]{64}$ && $# -eq 6 ]] || {
+    printf 'Release publication requires an immutable image ID and all four OCI labels.\n' >&2
+    return 1
+  }
+  [[ "$destination" =~ :[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ && "${destination##*:}" == "$3" ]] || {
+    printf 'Release destination must have an explicit version tag.\n' >&2
+    return 1
+  }
+  verify_docker_image_labels "$identity" "$3" "$4" "$5" "$6" || return 1
+  require_unused_docker_image_tag "$destination" || return 1
+  push_existing_docker_image "$identity" "$destination"
 }

@@ -22,13 +22,34 @@ package_id="$(read_csproj_package_id "$PROJECT_FILE")"
 ```bash
 require_clean_release_source "$PROJECT_ROOT"
 require_same_release_repository "$PROJECT_ROOT" "$PROJECT_FILE"
+require_new_release_version "$RELEASE_HISTORY" "$VERSION"
+# Only for a history containing no completed stable releases:
+require_new_release_version "$RELEASE_HISTORY" "$VERSION" --first-release
 ```
+
+Release histories use `## Unreleased` and dated `## X.Y.Z — YYYY-MM-DD`
+headings. The default rejects an empty history; `--first-release` rejects a
+history with any completed stable release. The application owns the history,
+its committed status and publication authorization. A registry deletion never
+makes an already recorded version reusable.
 
 `docker-image.sh` only performs explicit operations. Callers supply the build
 context, Dockerfile, tags, labels, optional configuration file, and all source
 metadata. `build_docker_image` stores the verified immutable result in
 `DEVELOPMENT_SHARED_BUILT_DOCKER_IMAGE_ID`; pass that value to
 `push_existing_docker_image` if the caller's own policy permits publication.
+
+For versioned release tags, call `publish_existing_release_image IMAGE_ID
+DESTINATION VERSION REVISION CREATED SOURCE`. It requires all four nonempty
+OCI labels, a matching version tag and an explicitly absent registry manifest;
+authentication, network and ambiguous failures reject publication. It tags and
+pushes the same immutable image ID and never builds. Push failures have an
+uncertain remote outcome and require inspection before retrying. Registry-side
+immutability or exclusive publication ownership is required to exclude a race
+with another writer. The application owns platform checks, source/evidence
+binding, destination authorization and registry readback receipts. The lower
+level `push_existing_docker_image` remains available for explicitly mutable
+tags and does not enforce release-tag policy.
 
 `pack-nuget-package.sh` packs one selected project without computing or
 changing its version and never publishes. It requires `--project` and
@@ -120,6 +141,7 @@ decisions; this repository does not infer or mutate them.
 Run the focused shell checks from the repository root:
 
 ```bash
+bash tooling/bash/tests/release-guards-tests.sh
 bash tooling/bash/tests/pack-nuget-package-tests.sh
 bash tooling/bash/tests/run-tool-container-tests.sh
 ```
